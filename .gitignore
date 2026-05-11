@@ -1,0 +1,72 @@
+# dependencies
+node_modules/
+
+# production
+dist/
+build/
+
+# logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# vite
+vite.svg
+
+# env files
+.env
+.env.local
+.env.development.local
+.env.production.local
+
+# supabase
+.supabase/
+supabase/.temp/
+
+# editor
+.vscode/
+.idea/
+
+# operating system
+.DS_Store
+Thumbs.db
+
+# coverage
+coverage/
+
+# cache
+.cache/
+.parcel-cache/
+
+# typescript
+*.tsbuildinfo
+
+# local databases
+*.sqlite
+*.db
+
+# uploads
+uploads/
+temp/
+tmp/
+
+# zip archives
+*.zip
+
+# backups
+backup/
+backups/
+
+# react
+.eslintcache
+
+# generated files
+*.log
+
+# optional
+.vercel/
+.netlify/
+
+# misc
+*.pem
