@@ -1,16 +1,44 @@
-# React + Vite
+# DCHS Control Objects System
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Web system for management, monitoring and administration of control objects for DCHS.
 
-Currently, two official plugins are available:
+## Technologies
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- React + Vite
+- Supabase
+- PostgreSQL
+- CSS
 
-## React Compiler
+## Features
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+- Authentication and role system
+- Super admin / district admin / junior admin roles
+- Large object registry with filtering and sorting
+- Object creation and management
+- Request system for profile/data changes
+- Database integration with Supabase
+- Pagination and optimized table rendering
 
-## Expanding the ESLint configuration
+## Roles
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+### Super Admin
+- View all objects
+- Add / edit / delete records
+- Manage users
+- Approve change requests
+
+### District Admin
+- View objects in assigned district
+- Add new records
+- View junior admins
+
+### Junior Admin
+- Add new records in assigned district
+- View own added records
+- Send change requests
+
+## Installation
+
+```bash
+npm install
+npm run dev
