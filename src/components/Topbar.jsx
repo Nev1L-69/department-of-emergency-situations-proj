@@ -12,9 +12,13 @@ export default function Topbar() {
 
   return (
     <div className="topbar">
-      <div>Система ДЧС</div>
       <div>
+        <b>Система ДЧС</b>
+      </div>
+
+      <div style={{ marginLeft: "auto" }}>
         {profile?.email} — {profile?.role}
+
         <button
           onClick={handleLogout}
           style={{
@@ -29,4 +33,3 @@ export default function Topbar() {
     </div>
   );
 }
-
