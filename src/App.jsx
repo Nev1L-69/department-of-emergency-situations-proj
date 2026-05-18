@@ -6,9 +6,11 @@ import ProtectedRoute from "./components/ProtectedRoute";
 import Login from "./pages/Login";
 import Profile from "./pages/Profile";
 import Inspections from "./pages/Inspections";
+import AddInspection from "./pages/AddInspection";
 import UserProfile from "./pages/UserProfile";
 import Users from "./pages/Users";
 import EditRequests from "./pages/EditRequests";
+import ExportExcel from "./pages/ExportExcel";
 
 import DashboardLayout from "./layouts/DashboardLayout";
 
@@ -39,6 +41,8 @@ export default function App() {
               <Route path="/" element={<Navigate to="/profile" replace />} />
               <Route path="/profile" element={<Profile />} />
               <Route path="/inspections" element={<Inspections />} />
+              <Route path="/add" element={<AddInspection />} />
+              <Route path="/export-excel" element={<ExportExcel />} />
               <Route path="/requests" element={<EditRequests />} />
               <Route path="/user/:id" element={<UserProfile />} />
             </Route>

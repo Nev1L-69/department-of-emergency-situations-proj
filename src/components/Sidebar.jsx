@@ -21,6 +21,14 @@ export default function Sidebar() {
         Объекты
       </Link>
 
+      <Link className={itemClass("/add")} to="/add">
+        Добавление
+      </Link>
+
+      <Link className={itemClass("/export-excel")} to="/export-excel">
+        Экспорт Excel
+      </Link>
+
       <Link className={itemClass("/requests")} to="/requests">
         Запросы на изменение
       </Link>

@@ -262,6 +262,10 @@ export default function ExcelViewer() {
             Страница {page} из {totalPages}
           </span>
 
+          <button disabled={page === 1} onClick={() => setPage(1)}>
+            Первая
+          </button>
+
           <button disabled={page === 1} onClick={() => setPage(page - 1)}>
             Назад
           </button>
@@ -271,6 +275,10 @@ export default function ExcelViewer() {
             onClick={() => setPage(page + 1)}
           >
             Далее
+          </button>
+
+          <button disabled={page === totalPages} onClick={() => setPage(totalPages)}>
+            Последняя
           </button>
         </div>
       </div>

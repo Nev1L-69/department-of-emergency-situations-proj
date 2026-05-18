@@ -4,12 +4,52 @@ import { supabase } from "../lib/supabase";
 import { useAuth } from "../context/AuthContext";
 
 const RISK_LEVELS = ["Высокая", "Средняя", "Низкая"];
-const DISTRICTS = ["Алматы", "Байконур", "Есиль", "Нура", "Сарыарка", "Сарайшык"];
+export const DISTRICTS = ["Алматы", "Байконур", "Есиль", "Нура", "Сарыарка", "Сарайшык"];
 const BUSINESS_TYPES = ["крупный", "средний", "малый", "не является субъектом предпринимательства"];
 const YES_NO = ["Да", "Нет"];
 const SCHEDULE_OPTIONS = ["Да", "Нет", "1 полугодие", "2 полугодие"];
 const PAGE_SIZE = 80;
-const DB_PAGE_SIZE = 1000;
+export const DB_PAGE_SIZE = 1000;
+
+const SORT_COLUMN_MAP = {
+  // Сортируем первые числовые колонки по id, чтобы не было 400 Bad Request,
+  // если SQL-скрипт с generated columns ещё не был выполнен в Supabase.
+  // Для импортированных строк id совпадает с порядком сквозной нумерации,
+  // а новые строки получают следующий id и следующий сквозной номер.
+  excelGlobalNumber: "id",
+  excelCategoryNumber: "id",
+  subjectName: "subject_name",
+  bin: "bin",
+  riskLevel: "risk_level",
+  district: "district",
+  objectName: "object_name",
+  address: "address",
+  businessType: "business_type",
+  registrationDate: "registration_date",
+  inspector: "inspector",
+  includedInSchedule: "included_in_schedule",
+  categoryNo: "category_no",
+  createdByEmail: "created_by_email",
+  createdAt: "created_at",
+};
+
+const SEARCH_COLUMNS = [
+  "excel_global_number",
+  "excel_category_number",
+  "subject_name",
+  "bin",
+  "risk_level",
+  "district",
+  "object_name",
+  "address",
+  "business_type",
+  "registration_date",
+  "inspector",
+  "included_in_schedule",
+  "note",
+  "category_name",
+  "created_by_email",
+];
 
 const EMPTY_FORM = {
   subjectName: "",
@@ -29,55 +69,106 @@ const EMPTY_FORM = {
   note: "",
   categoryNo: "",
   categoryName: "",
+  categoryKey: "",
 };
 
 export default function Inspections() {
   const { profile } = useAuth();
   const [tab, setTab] = useState("all");
   const [records, setRecords] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [loadingCategories, setLoadingCategories] = useState(false);
+  const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [page, setPage] = useState(1);
+  const [refreshKey, setRefreshKey] = useState(0);
   const [form, setForm] = useState(() => buildInitialForm(profile));
   const [editRow, setEditRow] = useState(null);
   const [requestRow, setRequestRow] = useState(null);
   const [requestForm, setRequestForm] = useState(null);
   const [requestComment, setRequestComment] = useState("");
   const [filters, setFilters] = useState({ riskLevel: "", categoryKey: "", district: "", search: "" });
-  const [sortConfig, setSortConfig] = useState({ key: "createdAt", direction: "desc" });
+  const [sortConfig, setSortConfig] = useState({ key: "excelGlobalNumber", direction: "asc" });
+
+  useEffect(() => {
+    if (!profile?.id) return;
+    setForm(buildInitialForm(profile));
+    loadCategories();
+  }, [profile?.id, profile?.role, profile?.district]);
 
   useEffect(() => {
     if (!profile?.id) return;
     loadFromDatabase();
-    setForm(buildInitialForm(profile));
-  }, [profile?.id]);
+  }, [profile?.id, profile?.role, profile?.district, tab, page, filters, sortConfig, refreshKey]);
+
+  const totalPages = useMemo(() => Math.max(1, Math.ceil(totalCount / PAGE_SIZE)), [totalCount]);
+  const pageStart = totalCount === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
+  const pageEnd = Math.min(page * PAGE_SIZE, totalCount);
+
+  function applyAccessScope(query) {
+    if (profile.role === "district_admin") return query.eq("district", profile.district);
+    if (profile.role === "junior_admin") return query.eq("created_by", profile.id);
+    return query;
+  }
+
+  function applyFilters(query) {
+    let nextQuery = query;
+
+    if (filters.riskLevel) nextQuery = nextQuery.eq("risk_level", filters.riskLevel);
+    if (filters.categoryKey) nextQuery = nextQuery.eq("category_key", filters.categoryKey);
+    if (filters.district) nextQuery = nextQuery.eq("district", filters.district);
+
+    const search = sanitizeSearchTerm(filters.search);
+    if (search) {
+      const pattern = `%${search}%`;
+      nextQuery = nextQuery.or(SEARCH_COLUMNS.map((column) => `${column}.ilike.${pattern}`).join(","));
+    }
+
+    return nextQuery;
+  }
 
   async function loadFromDatabase() {
     setLoading(true);
     try {
-      let allRows = [];
-      let from = 0;
-      let hasMore = true;
+      const from = (page - 1) * PAGE_SIZE;
+      const to = from + PAGE_SIZE - 1;
+      const sortColumn = SORT_COLUMN_MAP[sortConfig.key] || "id";
 
-      while (hasMore) {
+      async function fetchPage(orderColumn) {
         let query = supabase
           .from("inspections")
-          .select("*")
-          .order("created_at", { ascending: false })
-          .range(from, from + DB_PAGE_SIZE - 1);
+          .select("*", { count: "exact" });
 
-        if (profile.role === "district_admin") query = query.eq("district", profile.district);
-        if (profile.role === "junior_admin") query = query.eq("created_by", profile.id);
+        query = applyAccessScope(query);
+        if (tab === "mine") query = query.eq("created_by", profile.id);
+        query = applyFilters(query);
+        query = query
+          .order(orderColumn, { ascending: sortConfig.direction === "asc", nullsFirst: false });
 
-        const { data, error } = await query;
-        if (error) throw error;
-        allRows = allRows.concat(data || []);
-        hasMore = data && data.length === DB_PAGE_SIZE;
-        from += DB_PAGE_SIZE;
+        // Стабильный второй порядок нужен, чтобы при одинаковых/пустых значениях строки не прыгали между страницами.
+        if (orderColumn !== "id") {
+          query = query.order("id", { ascending: true });
+        }
+
+        return query.range(from, to);
       }
 
-      setRecords(allRows.map(normalizeInspection));
-      setPage(1);
+      let { data, error, count } = await fetchPage(sortColumn);
+
+      if (error) throw error;
+
+      const nextCount = count || 0;
+      const nextTotalPages = Math.max(1, Math.ceil(nextCount / PAGE_SIZE));
+
+      if (page > nextTotalPages) {
+        setTotalCount(nextCount);
+        setPage(nextTotalPages);
+        return;
+      }
+
+      setRecords((data || []).map(normalizeInspection));
+      setTotalCount(nextCount);
     } catch (error) {
       alert(error.message || String(error));
     } finally {
@@ -85,72 +176,26 @@ export default function Inspections() {
     }
   }
 
-  const activeRecords = useMemo(() => {
-    if (tab !== "mine") return records;
-    if (profile.role === "super_admin") return records;
-    if (profile.role === "district_admin") return records.filter((r) => r.district === profile.district);
-    return records.filter((r) => r.createdBy === profile.id);
-  }, [records, tab, profile]);
+  async function loadCategories() {
+    setLoadingCategories(true);
+    try {
+      setCategories(await fetchInspectionCategories(profile));
+    } catch (error) {
+      console.error("Categories loading error:", error);
+    } finally {
+      setLoadingCategories(false);
+    }
+  }
 
-  const categories = useMemo(() => {
-    const map = new Map();
-    records.forEach((r) => {
-      if (!r.categoryNo || !r.riskLevel) return;
-      const key = r.categoryKey || `${r.riskLevel}_${r.categoryNo}`;
-      map.set(key, {
-        categoryKey: key,
-        riskLevel: r.riskLevel,
-        categoryNo: r.categoryNo,
-        categoryName: r.categoryName,
-      });
-    });
-    return Array.from(map.values()).sort((a, b) => {
-      const riskDiff = RISK_LEVELS.indexOf(a.riskLevel) - RISK_LEVELS.indexOf(b.riskLevel);
-      if (riskDiff !== 0) return riskDiff;
-      return String(a.categoryNo).localeCompare(String(b.categoryNo), "ru", { numeric: true });
-    });
-  }, [records]);
+  function refreshData() {
+    setRefreshKey((value) => value + 1);
+    loadCategories();
+  }
 
-  const filteredRecords = useMemo(() => {
-    let result = activeRecords.filter((record) => {
-      if (filters.riskLevel && record.riskLevel !== filters.riskLevel) return false;
-      if (filters.categoryKey && record.categoryKey !== filters.categoryKey) return false;
-      if (filters.district && record.district !== filters.district) return false;
-      if (filters.search) {
-        const q = filters.search.toLowerCase();
-        const text = [
-          record.id,
-          record.excelGlobalNumber,
-          record.excelCategoryNumber,
-          record.subjectName,
-          record.bin,
-          record.riskLevel,
-          record.district,
-          record.objectName,
-          record.address,
-          record.inspector,
-          record.categoryName,
-          record.createdByEmail,
-        ]
-          .join(" ")
-          .toLowerCase();
-        if (!text.includes(q)) return false;
-      }
-      return true;
-    });
-
-    result = [...result].sort((a, b) => {
-      const aValue = String(a[sortConfig.key] ?? "").trim();
-      const bValue = String(b[sortConfig.key] ?? "").trim();
-      const compare = aValue.localeCompare(bValue, "ru", { numeric: true, sensitivity: "base" });
-      return sortConfig.direction === "asc" ? compare : -compare;
-    });
-
-    return result;
-  }, [activeRecords, filters, sortConfig]);
-
-  const totalPages = Math.max(1, Math.ceil(filteredRecords.length / PAGE_SIZE));
-  const visibleRecords = filteredRecords.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  function goToPage(nextPage) {
+    const safePage = Math.min(Math.max(1, nextPage), totalPages);
+    if (safePage !== page) setPage(safePage);
+  }
 
   function updateFilter(name, value) {
     setFilters((prev) => ({ ...prev, [name]: value }));
@@ -161,6 +206,7 @@ export default function Inspections() {
     setSortConfig((prev) =>
       prev.key === key ? { key, direction: prev.direction === "asc" ? "desc" : "asc" } : { key, direction: "asc" }
     );
+    setPage(1);
   }
 
   function sortIcon(key) {
@@ -169,20 +215,15 @@ export default function Inspections() {
   }
 
   function handleFormChange(name, value) {
-    if (name === "categoryKey") {
-      const selected = categories.find((c) => c.categoryKey === value);
-      if (selected) {
-        setForm((prev) => ({
-          ...prev,
-          categoryNo: selected.categoryNo,
-          categoryName: selected.categoryName,
-          riskLevel: selected.riskLevel,
-        }));
-      }
-      return;
-    }
+    updateFormByField(setForm, categories, name, value);
+  }
 
-    setForm((prev) => ({ ...prev, [name]: value }));
+  function handleEditRowChange(name, value) {
+    updateFormByField(setEditRow, categories, name, value);
+  }
+
+  function handleRequestFormChange(name, value) {
+    updateFormByField(setRequestForm, categories, name, value);
   }
 
   async function addInspection(e) {
@@ -190,17 +231,28 @@ export default function Inspections() {
     setSaving(true);
     try {
       const normalized = prepareFormForRole(form, profile);
-      normalized.excelGlobalNumber = String(getNextGlobalNumber(records));
-      normalized.excelCategoryNumber = String(getNextCategoryNumber(records, normalized));
+      if (!normalized.categoryKey || !normalized.categoryNo) {
+        throw new Error("Выберите категорию из выпадающего списка.");
+      }
+      const nextNumbers = await getNextInspectionNumbers(normalized);
+      normalized.excelGlobalNumber = String(nextNumbers.excelGlobalNumber);
+      normalized.excelCategoryNumber = String(nextNumbers.excelCategoryNumber);
 
       const payload = toDbPayload(normalized, profile);
-      const { error } = await supabase.from("inspections").insert(payload);
+      const { data, error } = await supabase.from("inspections").insert(payload).select("*").single();
       if (error) throw error;
 
       alert(`Строка добавлена. Сквозной №: ${normalized.excelGlobalNumber}, № п/п: ${normalized.excelCategoryNumber}`);
       setForm(buildInitialForm(profile));
-      await loadFromDatabase();
-      setTab("mine");
+      await loadCategories();
+
+      if (tab !== "mine") {
+        setTab("mine");
+        setPage(1);
+      } else {
+        setRecords((prev) => [normalizeInspection(data), ...prev].slice(0, PAGE_SIZE));
+        setTotalCount((prev) => prev + 1);
+      }
     } catch (error) {
       alert(error.message || String(error));
     } finally {
@@ -209,16 +261,24 @@ export default function Inspections() {
   }
 
   async function updateInspection() {
-    if (profile.role !== "super_admin") return;
+    if (profile.role !== "super_admin" || !editRow) return;
     setSaving(true);
     try {
       const payload = toDbPayload(editRow, profile, false);
-      delete payload.created_by;
-      delete payload.created_by_email;
-      const { error } = await supabase.from("inspections").update(payload).eq("id", editRow.id);
+      const { data, error } = await supabase
+        .from("inspections")
+        .update(payload)
+        .eq("id", editRow.id)
+        .select("*")
+        .single();
+
       if (error) throw error;
+
+      const updated = normalizeInspection(data);
+      setRecords((prev) => prev.map((row) => (row.id === updated.id ? updated : row)));
       setEditRow(null);
-      await loadFromDatabase();
+      setRefreshKey((value) => value + 1);
+      await loadCategories();
     } catch (error) {
       alert(error.message || String(error));
     } finally {
@@ -229,12 +289,16 @@ export default function Inspections() {
   async function deleteInspection(row) {
     if (profile.role !== "super_admin") return;
     if (!confirm(`Удалить запись №${row.id}?`)) return;
+
     const { error } = await supabase.from("inspections").delete().eq("id", row.id);
     if (error) {
       alert(error.message);
       return;
     }
-    await loadFromDatabase();
+
+    setRecords((prev) => prev.filter((item) => item.id !== row.id));
+    setTotalCount((prev) => Math.max(0, prev - 1));
+    setRefreshKey((value) => value + 1);
   }
 
   function openRequest(row) {
@@ -249,6 +313,7 @@ export default function Inspections() {
     try {
       const oldData = pickInspectionFields(requestRow);
       const newData = pickInspectionFields(requestForm);
+
       const { error } = await supabase.from("edit_requests").insert({
         request_type: "inspection_update",
         target_table: "inspections",
@@ -260,8 +325,10 @@ export default function Inspections() {
         created_by: profile.id,
         created_by_email: profile.email,
       });
+
       if (error) throw error;
-      alert("Запрос отправлен главному администратору");
+
+      alert("Запрос отправлен главному администратору. Данные в базе изменятся только после подтверждения.");
       setRequestRow(null);
       setRequestForm(null);
       setRequestComment("");
@@ -272,55 +339,43 @@ export default function Inspections() {
     }
   }
 
+  if (!profile) return <div>Загрузка...</div>;
+
   return (
     <div className="inspectionPage officialPage">
       <div className="sectionHeader compactHeader">
         <div>
           <h1>Реестр объектов контроля</h1>
-          <p>Просмотр, фильтрация и внесение новых записей в базу данных</p>
+          <p>Просмотр, фильтрация и редактирование записей в базе данных</p>
         </div>
-        <button className="secondaryButton" onClick={loadFromDatabase} disabled={loading}>
+        <button className="secondaryButton" onClick={refreshData} disabled={loading}>
           {loading ? "Загрузка..." : "Обновить данные"}
         </button>
       </div>
 
       <div className="tabsBar">
-        <button className={tab === "all" ? "tabButton activeTab" : "tabButton"} onClick={() => setTab("all")}>
+        <button className={tab === "all" ? "tabButton activeTab" : "tabButton"} onClick={() => { setTab("all"); setPage(1); }}>
           Вся доступная таблица
         </button>
-        <button className={tab === "mine" ? "tabButton activeTab" : "tabButton"} onClick={() => setTab("mine")}>
-          Добавление и мои записи
+        <button className={tab === "mine" ? "tabButton activeTab" : "tabButton"} onClick={() => { setTab("mine"); setPage(1); }}>
+          Мои записи
         </button>
       </div>
 
-      {tab === "mine" && (
-        <div className="card officialCard formCard">
-          <div className="cardTitleBlock">
-            <h2>Добавить новую строку</h2>
-            <p>Сквозная нумерация и № п/п создаются автоматически после сохранения.</p>
-          </div>
-          <InspectionForm
-            form={form}
-            profile={profile}
-            categories={categories}
-            onChange={handleFormChange}
-            onSubmit={addInspection}
-            saving={saving}
-          />
-        </div>
-      )}
 
       <div className="card officialCard tableCard">
         <div className="tableTools">
           <div>
             <h2>{tab === "all" ? "Таблица объектов" : "Добавленные записи"}</h2>
             <p>
-              Найдено: <b>{filteredRecords.length}</b> из <b>{activeRecords.length}</b>. Страница {page} из {totalPages}
+              Найдено: <b>{totalCount}</b>. Показано: <b>{pageStart}</b>–<b>{pageEnd}</b>. Страница {page} из {totalPages}
             </p>
           </div>
           <div className="pagerControls">
-            <button disabled={page === 1} onClick={() => setPage(page - 1)}>Назад</button>
-            <button disabled={page === totalPages} onClick={() => setPage(page + 1)}>Далее</button>
+            <button disabled={page === 1 || loading} onClick={() => goToPage(1)}>Первая</button>
+            <button disabled={page === 1 || loading} onClick={() => goToPage(page - 1)}>Назад</button>
+            <button disabled={page === totalPages || loading} onClick={() => goToPage(page + 1)}>Далее</button>
+            <button disabled={page === totalPages || loading} onClick={() => goToPage(totalPages)}>Последняя</button>
           </div>
         </div>
 
@@ -329,18 +384,22 @@ export default function Inspections() {
             <option value="">Все степени риска</option>
             {RISK_LEVELS.map((risk) => <option key={risk} value={risk}>{risk}</option>)}
           </select>
-          <select value={filters.categoryKey} onChange={(e) => updateFilter("categoryKey", e.target.value)}>
-            <option value="">Все категории</option>
-            {categories.map((cat) => (
-              <option key={cat.categoryKey} value={cat.categoryKey}>{cat.riskLevel} — {cat.categoryNo}) {cat.categoryName}</option>
-            ))}
-          </select>
+          <CategorySearchSelect
+            value={filters.categoryKey}
+            categories={categories}
+            onChange={(value) => updateFilter("categoryKey", value)}
+            placeholder="Все категории — нажмите для поиска"
+            emptyLabel="Все категории"
+            allowEmpty
+            loading={loadingCategories}
+            className="categoryFilterSelect"
+          />
           <select value={filters.district} onChange={(e) => updateFilter("district", e.target.value)}>
             <option value="">Все районы</option>
             {DISTRICTS.map((district) => <option key={district} value={district}>{district}</option>)}
           </select>
           <input placeholder="Поиск по БИН, адресу, объекту, инспектору..." value={filters.search} onChange={(e) => updateFilter("search", e.target.value)} />
-          <button className="secondaryButton" onClick={() => setFilters({ riskLevel: "", categoryKey: "", district: "", search: "" })}>Сбросить</button>
+          <button className="secondaryButton" onClick={() => { setFilters({ riskLevel: "", categoryKey: "", district: "", search: "" }); setPage(1); }}>Сбросить</button>
         </div>
 
         <div className="wideTableWrap">
@@ -366,7 +425,7 @@ export default function Inspections() {
               </tr>
             </thead>
             <tbody>
-              {visibleRecords.map((r, index) => (
+              {records.map((r, index) => (
                 <tr key={getRowKey(r, index)}>
                   <td>{r.excelGlobalNumber}</td>
                   <td>{r.excelCategoryNumber}</td>
@@ -397,6 +456,12 @@ export default function Inspections() {
                   </td>
                 </tr>
               ))}
+
+              {!loading && records.length === 0 && (
+                <tr>
+                  <td colSpan="16" style={{ textAlign: "center", padding: 18 }}>Данные не найдены</td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -408,10 +473,11 @@ export default function Inspections() {
             form={editRow}
             profile={{ ...profile, role: "super_admin" }}
             categories={categories}
-            onChange={(name, value) => setEditRow((prev) => ({ ...prev, [name]: value }))}
+            onChange={handleEditRowChange}
             onSubmit={(e) => { e.preventDefault(); updateInspection(); }}
             saving={saving}
             submitText="Сохранить изменения"
+            loadingCategories={loadingCategories}
             showAutoNumbers
           />
         </Modal>
@@ -419,15 +485,16 @@ export default function Inspections() {
 
       {requestRow && requestForm && (
         <Modal title={`Запрос на изменение записи №${requestRow.id}`} onClose={() => setRequestRow(null)}>
-          <div className="compareNotice">Измените нужные поля и добавьте комментарий для главного администратора.</div>
+          <div className="compareNotice">Измените нужные поля и добавьте комментарий для главного администратора. Исходная запись в базе не изменится до подтверждения.</div>
           <InspectionForm
             form={requestForm}
             profile={{ ...profile, role: "super_admin" }}
             categories={categories}
-            onChange={(name, value) => setRequestForm((prev) => ({ ...prev, [name]: value }))}
+            onChange={handleRequestFormChange}
             onSubmit={(e) => { e.preventDefault(); submitEditRequest(); }}
             saving={saving}
             submitText="Отправить запрос"
+            loadingCategories={loadingCategories}
             showAutoNumbers
           />
           <textarea
@@ -442,9 +509,9 @@ export default function Inspections() {
   );
 }
 
-function InspectionForm({ form, profile, categories, onChange, onSubmit, saving, submitText = "Добавить строку", showAutoNumbers = false }) {
+export function InspectionForm({ form, profile, categories, onChange, onSubmit, saving, submitText = "Добавить строку", showAutoNumbers = false, loadingCategories = false }) {
   const districtDisabled = profile.role === "junior_admin" || profile.role === "district_admin";
-  const selectedCategoryKey = form.riskLevel && form.categoryNo ? `${form.riskLevel}_${form.categoryNo}` : "";
+  const selectedCategoryKey = form.categoryKey || (form.riskLevel && form.categoryNo ? `${form.riskLevel}_${form.categoryNo}` : "");
 
   return (
     <form className="inspectionForm improvedInspectionForm" onSubmit={onSubmit}>
@@ -470,16 +537,16 @@ function InspectionForm({ form, profile, categories, onChange, onSubmit, saving,
       <Field label="Включен в график"><select value={form.includedInSchedule || ""} onChange={(e) => onChange("includedInSchedule", e.target.value)}><option value="">Не выбрано</option>{SCHEDULE_OPTIONS.map((x) => <option key={x} value={x}>{x}</option>)}</select></Field>
 
       <div className="formSectionTitle">Категория</div>
-      <Field label="Выбрать категорию" className="wide2">
-        <select value={selectedCategoryKey} onChange={(e) => onChange("categoryKey", e.target.value)}>
-          <option value="">Выберите из уже существующих</option>
-          {categories.map((cat) => (
-            <option key={cat.categoryKey} value={cat.categoryKey}>{cat.riskLevel} — {cat.categoryNo}) {cat.categoryName}</option>
-          ))}
-        </select>
+      <Field label="Выбрать категорию" className="full">
+        <CategorySearchSelect
+          value={selectedCategoryKey}
+          categories={categories}
+          onChange={(value) => onChange("categoryKey", value)}
+          placeholder="Нажмите и начните вводить номер или название категории"
+          emptyLabel="Выберите категорию"
+          loading={loadingCategories}
+        />
       </Field>
-      <Field label="№ категории"><input value={form.categoryNo || ""} onChange={(e) => onChange("categoryNo", e.target.value)} /></Field>
-      <Field label="Название категории" className="wide2"><input value={form.categoryName || ""} onChange={(e) => onChange("categoryName", e.target.value)} /></Field>
 
       <div className="formSectionTitle">Основания невключения в график</div>
       <Field label="Малое предприятие до 3 лет"><select value={form.reasonSmallBusiness || "Нет"} onChange={(e) => onChange("reasonSmallBusiness", e.target.value)}>{YES_NO.map((x) => <option key={x} value={x}>{x}</option>)}</select></Field>
@@ -491,6 +558,121 @@ function InspectionForm({ form, profile, categories, onChange, onSubmit, saving,
       <div className="formSubmitRow"><button className="primaryButton" type="submit" disabled={saving}>{saving ? "Сохранение..." : submitText}</button></div>
     </form>
   );
+}
+
+
+function CategorySearchSelect({
+  value,
+  categories,
+  onChange,
+  placeholder = "Выберите категорию",
+  emptyLabel = "Не выбрано",
+  allowEmpty = false,
+  className = "",
+  loading = false,
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const selected = categories.find((cat) => cat.categoryKey === value);
+  const search = normalizeCategorySearch(query);
+  const filteredCategories = search
+    ? categories.filter((cat) => normalizeCategorySearch(categorySearchText(cat)).includes(search))
+    : categories;
+  const shownCategories = filteredCategories.slice(0, 80);
+
+  function choose(nextValue) {
+    onChange(nextValue);
+    setQuery("");
+    setOpen(false);
+  }
+
+  return (
+    <div
+      className={`categorySearchSelect ${className}`}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          setOpen(false);
+          setQuery("");
+        }
+      }}
+    >
+      <div className={open ? "categorySearchControl active" : "categorySearchControl"} onClick={() => setOpen(true)}>
+        {open ? (
+          <input
+            autoFocus
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={loading && categories.length === 0 ? "Загрузка категорий..." : "Введите номер, риск или название категории..."}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                setOpen(false);
+                setQuery("");
+              }
+            }}
+          />
+        ) : (
+          <span className={selected ? "categorySelectedText" : "categoryPlaceholder"}>
+            {selected ? categoryLabel(selected) : loading && categories.length === 0 ? "Загрузка категорий..." : placeholder}
+          </span>
+        )}
+        <button
+          type="button"
+          className="categorySearchArrow"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.stopPropagation();
+            setOpen((state) => !state);
+          }}
+        >
+          ▾
+        </button>
+      </div>
+
+      {open && (
+        <div className="categorySearchMenu" tabIndex={-1}>
+          {allowEmpty && (
+            <button type="button" className={!value ? "categoryOption selected" : "categoryOption"} onMouseDown={(event) => event.preventDefault()} onClick={() => choose("")}>
+              {emptyLabel}
+            </button>
+          )}
+
+          {shownCategories.map((cat) => (
+            <button
+              type="button"
+              key={cat.categoryKey}
+              className={cat.categoryKey === value ? "categoryOption selected" : "categoryOption"}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => choose(cat.categoryKey)}
+            >
+              <b>{cat.riskLevel} — {cat.categoryNo}</b>
+              <span>{cat.categoryName}</span>
+            </button>
+          ))}
+
+          {filteredCategories.length === 0 && (
+            <div className="categoryNoResults">
+              {loading || categories.length === 0 ? "Загрузка категорий..." : "Категория не найдена"}
+            </div>
+          )}
+          {filteredCategories.length > shownCategories.length && (
+            <div className="categoryNoResults">Показано первые {shownCategories.length}. Уточните поиск.</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function categoryLabel(cat) {
+  return cat ? `${cat.riskLevel} — ${cat.categoryNo}) ${cat.categoryName || ""}` : "";
+}
+
+function categorySearchText(cat) {
+  return `${cat?.riskLevel || ""} ${cat?.categoryNo || ""} ${cat?.categoryName || ""}`;
+}
+
+function normalizeCategorySearch(value) {
+  return String(value || "").toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ").trim();
 }
 
 function Field({ label, children, className = "" }) {
@@ -512,22 +694,97 @@ function Modal({ title, children, onClose }) {
   );
 }
 
-function buildInitialForm(profile) {
+export async function fetchInspectionCategories(profile) {
+  let allRows = [];
+  let from = 0;
+  let hasMore = true;
+
+  while (hasMore) {
+    let query = supabase
+      .from("inspections")
+      .select("risk_level, category_no, category_name, category_key")
+      .not("category_no", "is", null)
+      .order("risk_level", { ascending: true })
+      .order("category_no", { ascending: true })
+      .range(from, from + DB_PAGE_SIZE - 1);
+
+    if (profile?.role === "district_admin") query = query.eq("district", profile.district);
+    // Для junior_admin не ограничиваем список категорий его собственными строками:
+    // иначе новый пользователь без записей не сможет выбрать категорию при добавлении.
+
+    const { data, error } = await query;
+    if (error) throw error;
+
+    allRows = allRows.concat(data || []);
+    hasMore = data && data.length === DB_PAGE_SIZE;
+    from += DB_PAGE_SIZE;
+  }
+
+  return buildCategories(allRows.map(normalizeInspection));
+}
+
+export function buildInitialForm(profile) {
   return {
     ...EMPTY_FORM,
     district: profile?.role === "super_admin" ? "Алматы" : profile?.district || "Алматы",
   };
 }
 
-function prepareFormForRole(form, profile) {
+export function buildCategories(rows) {
+  const map = new Map();
+  rows.forEach((r) => {
+    if (!r.categoryNo || !r.riskLevel) return;
+    const key = r.categoryKey || `${r.riskLevel}_${r.categoryNo}`;
+    map.set(key, {
+      categoryKey: key,
+      riskLevel: r.riskLevel,
+      categoryNo: r.categoryNo,
+      categoryName: r.categoryName,
+    });
+  });
+
+  return Array.from(map.values()).sort((a, b) => {
+    const riskDiff = RISK_LEVELS.indexOf(a.riskLevel) - RISK_LEVELS.indexOf(b.riskLevel);
+    if (riskDiff !== 0) return riskDiff;
+    return String(a.categoryNo).localeCompare(String(b.categoryNo), "ru", { numeric: true });
+  });
+}
+
+export function updateFormByField(setter, categories, name, value) {
+  if (name === "categoryKey") {
+    const selected = categories.find((c) => c.categoryKey === value);
+    setter((prev) => {
+      if (!prev) return prev;
+      return selected
+        ? {
+            ...prev,
+            categoryNo: selected.categoryNo,
+            categoryName: selected.categoryName,
+            riskLevel: selected.riskLevel,
+            categoryKey: selected.categoryKey,
+          }
+        : { ...prev, categoryNo: "", categoryName: "", categoryKey: "" };
+    });
+    return;
+  }
+
+  if (name === "riskLevel") {
+    setter((prev) => (prev ? { ...prev, riskLevel: value, categoryNo: "", categoryName: "", categoryKey: "" } : prev));
+    return;
+  }
+
+  setter((prev) => (prev ? { ...prev, [name]: value } : prev));
+}
+
+export function prepareFormForRole(form, profile) {
   return {
     ...form,
     district: profile.role === "super_admin" ? form.district : profile.district,
-    categoryKey: `${form.riskLevel}_${form.categoryNo || ""}`,
+    categoryKey: form.categoryKey || `${form.riskLevel}_${form.categoryNo || ""}`,
   };
 }
 
-function toDbPayload(row, profile, includeAuthor = true) {
+export function toDbPayload(row, profile, includeAuthor = true) {
   const payload = {
     excel_global_number: row.excelGlobalNumber || null,
     excel_category_number: row.excelCategoryNumber || null,
@@ -546,9 +803,9 @@ function toDbPayload(row, profile, includeAuthor = true) {
     reason_medium_risk: row.reasonMediumRisk || null,
     reason_new_policy: row.reasonNewPolicy || null,
     note: row.note || null,
-    category_no: row.categoryNo ? Number(row.categoryNo) : null,
+    category_no: normalizeCategoryNumber(row.categoryNo),
     category_name: row.categoryName || null,
-    category_key: `${row.riskLevel || ""}_${row.categoryNo || ""}`,
+    category_key: row.categoryKey || `${row.riskLevel || ""}_${row.categoryNo || ""}`,
   };
   if (includeAuthor) {
     payload.created_by = profile.id;
@@ -557,7 +814,7 @@ function toDbPayload(row, profile, includeAuthor = true) {
   return payload;
 }
 
-function normalizeInspection(r) {
+export function normalizeInspection(r) {
   return {
     ...r,
     excelGlobalNumber: r.excel_global_number || "",
@@ -589,6 +846,12 @@ function normalizeYesNo(value) {
   return value;
 }
 
+function normalizeCategoryNumber(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(String(value).replace(/\s/g, ""));
+  return Number.isFinite(number) ? number : null;
+}
+
 function pickInspectionFields(row) {
   return {
     excelGlobalNumber: row.excelGlobalNumber || "",
@@ -613,22 +876,73 @@ function pickInspectionFields(row) {
   };
 }
 
-function getNextGlobalNumber(records) {
-  const max = records.reduce((acc, r) => {
-    const n = Number(String(r.excelGlobalNumber || "").replace(/\s/g, ""));
-    return Number.isFinite(n) ? Math.max(acc, n) : acc;
-  }, 0);
-  return max + 1;
+export async function getNextInspectionNumbers(row) {
+  const categoryNo = normalizeCategoryNumber(row.categoryNo);
+
+  const { data, error } = await supabase.rpc("get_next_inspection_numbers", {
+    p_risk_level: row.riskLevel || null,
+    p_category_no: categoryNo,
+  });
+
+  if (!error && data) {
+    const rpcRow = Array.isArray(data) ? data[0] : data;
+    const nextGlobal = Number(rpcRow?.next_global_number);
+    const nextCategory = Number(rpcRow?.next_category_number);
+    if (Number.isFinite(nextGlobal) && Number.isFinite(nextCategory)) {
+      return {
+        excelGlobalNumber: nextGlobal,
+        excelCategoryNumber: nextCategory,
+      };
+    }
+  }
+
+  if (error) {
+    console.warn("RPC get_next_inspection_numbers is unavailable, using fallback:", error.message);
+  }
+
+  return getNextInspectionNumbersFallback(row, categoryNo);
 }
 
-function getNextCategoryNumber(records, row) {
-  const max = records
-    .filter((r) => String(r.riskLevel) === String(row.riskLevel) && String(r.categoryNo) === String(row.categoryNo))
-    .reduce((acc, r) => {
-      const n = Number(String(r.excelCategoryNumber || "").replace(/\s/g, ""));
-      return Number.isFinite(n) ? Math.max(acc, n) : acc;
-    }, 0);
-  return max + 1;
+async function getNextInspectionNumbersFallback(row, categoryNo) {
+  let allRows = [];
+  let from = 0;
+  let hasMore = true;
+
+  while (hasMore) {
+    const { data, error } = await supabase
+      .from("inspections")
+      .select("excel_global_number, excel_category_number, risk_level, category_no")
+      .range(from, from + DB_PAGE_SIZE - 1);
+
+    if (error) throw error;
+
+    allRows = allRows.concat(data || []);
+    hasMore = data && data.length === DB_PAGE_SIZE;
+    from += DB_PAGE_SIZE;
+  }
+
+  const maxGlobal = allRows.reduce((acc, item) => Math.max(acc, parseStoredNumber(item.excel_global_number)), 0);
+  const maxCategory = allRows
+    .filter((item) => String(item.risk_level) === String(row.riskLevel) && Number(item.category_no) === Number(categoryNo))
+    .reduce((acc, item) => Math.max(acc, parseStoredNumber(item.excel_category_number)), 0);
+
+  return {
+    excelGlobalNumber: maxGlobal + 1,
+    excelCategoryNumber: maxCategory + 1,
+  };
+}
+
+function parseStoredNumber(value) {
+  const number = Number(String(value || "").replace(/[^0-9]/g, ""));
+  return Number.isFinite(number) ? number : 0;
+}
+
+function sanitizeSearchTerm(value) {
+  return String(value || "")
+    .trim()
+    .replace(/[,%]/g, " ")
+    .replace(/\s+/g, " ")
+    .slice(0, 100);
 }
 
 function getRowKey(r, index) {
