@@ -1,22 +1,20 @@
+import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 
 export default function Topbar() {
   const { profile, logout } = useAuth();
+  const navigate = useNavigate();
 
   async function handleLogout() {
     await logout();
-    window.location.href = "/login";
+    navigate("/login", { replace: true });
   }
 
   return (
     <div className="topbar">
+      <div>Система ДЧС</div>
       <div>
-        <b>Система ДЧС</b>
-      </div>
-
-      <div style={{ marginLeft: "auto" }}>
         {profile?.email} — {profile?.role}
-
         <button
           onClick={handleLogout}
           style={{
@@ -31,3 +29,4 @@ export default function Topbar() {
     </div>
   );
 }
+

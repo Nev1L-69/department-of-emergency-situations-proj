@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Navigate } from "react-router-dom";
+import { Navigate, useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../context/AuthContext";
 import "../styles/dashboard.css";
+
 
 export default function Login() {
   const { isAuth, loading } = useAuth();
@@ -23,7 +24,7 @@ export default function Login() {
       return;
     }
 
-    window.location.href = "/profile";
+    navigate("/profile", { replace: true });
   }
 
   if (loading) {
